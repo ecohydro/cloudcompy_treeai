@@ -24,7 +24,6 @@ TreeAIBox brings together four core LiDAR-processing workflows:
 - **GPU/CPU toggle** — Runs on either GPU (CUDA) or CPU.
 - **Standalone Python API** — No CloudCompare or GUI required. Works in scripts, notebooks, and pipelines.
 - **CloudComPy bridge** — Optional functions to convert between CloudComPy clouds and numpy arrays.
-- **DBSCAN fallback** — Crown clustering works without `cut_pursuit_py` using a DBSCAN-based alternative.
 
 ## Installation
 
@@ -55,8 +54,8 @@ Core dependencies (installed automatically):
 
 Optional:
 - `matplotlib` — for visualization (`pip install -e ".[viz]"`)
-- `circle-fit` — for QSM radius fitting (`pip install -e ".[qsm]"`)
-- `cut_pursuit_py` — for graph-based crown clustering (DBSCAN fallback available)
+- `circle-fit` — required for QSM radius fitting (`pip install -e ".[qsm]"`)
+- `cut_pursuit_py` — required for crown clustering and QSM stem/branch segmentation
 - CloudComPy — for CloudCompare integration (install via conda)
 
 ### CloudCompare Plugin (Windows)
@@ -108,6 +107,17 @@ save_point_cloud("output.laz", points, fields={"treefilter": labels, "tree_id": 
 | `create_dtm()` | Generate Digital Terrain Model |
 | `tree_statistics()` | Compute per-tree height, crown area, centroid |
 | `clean_small_clusters()` | Remove small isolated point clusters |
+
+When you pass existing scalar fields to classification, detection, or segmentation, the default
+guard raises `AlreadyClassifiedError` for classified points. The standard LAS `classification` field
+can contain classes 0 and 1 on unclassified points. Other recognized classification fields, such
+as `treefilter` and `tree_id`, trigger the guard. Use `check_classified=False` to deliberately
+reprocess classified points or to run the next stage with prior classifications.
+
+`tree_statistics()` requires explicit TreeFiltering labels with ground points (`treefilter`
+values <= 1). It returns a six-column NumPy array and can also save the results as a space-delimited
+table. A tree with fewer than seven points or a degenerate crown footprint raises an error.
+QSM radius fitting also raises when a segment has too few points or the circle fit is unreliable.
 
 ### I/O Functions
 

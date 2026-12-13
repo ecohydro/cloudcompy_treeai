@@ -101,10 +101,8 @@ def treeLoc(config_file, pcd, model_path, use_cuda=True,if_stem=False,cutoff_thr
     try:
         with open(config_file) as json_file:
             configs = json.load(json_file)
-    except Exception as e:
-        print(config_file)
-        print("Cannot load config file:", e)
-        return
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in model config {config_file}: {exc}") from exc
 
     nbmat_sz = np.array(configs["model"]["voxel_number_in_block"])
     min_res = np.array(configs["model"]["voxel_resolution_in_meter"])

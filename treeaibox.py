@@ -14,7 +14,6 @@ Usage::
 
 import sys
 import os
-import warnings
 import numpy as np
 
 from treeaibox_models import get_model_path, get_config_path, list_available_models
@@ -26,21 +25,29 @@ _CLASSIFICATION_FIELD_NAMES = {
 }
 
 
-def _check_existing_classification(fields, func_name):
-    """Check if fields contain existing classification data.
+class AlreadyClassifiedError(ValueError):
+    """Existing classification requires explicit permission to reprocess."""
 
-    Returns True (and warns) if classification fields are found.
-    """
+
+def _check_existing_classification(fields, func_name):
     if not fields:
-        return False
-    found = [k for k in fields if k.lower() in _CLASSIFICATION_FIELD_NAMES]
+        return
+
+    found = []
+    for name, values in fields.items():
+        field = name.lower()
+        if field not in _CLASSIFICATION_FIELD_NAMES:
+            continue
+        # LAS always has this dimension. Classes 0 and 1 are unclassified.
+        if field == "classification" and np.isin(values, (0, 1)).all():
+            continue
+        found.append(name)
+
     if found:
-        warnings.warn(
-            f"{func_name}: Points already have classification fields: {found}. "
+        raise AlreadyClassifiedError(
+            f"{func_name}: Points already have classified fields: {found}. "
             "Set check_classified=False to run anyway."
         )
-        return True
-    return False
 
 
 def _make_progress_callback(progress_callback=None):
@@ -98,20 +105,20 @@ def tree_filtering(points, model_name, use_cuda=True, if_bottom_only=True,
     auto_download : bool
         Automatically download model if not found locally.
     check_classified : bool
-        If True, check for existing classification fields and warn/stop if found.
+        If True, raise AlreadyClassifiedError for existing classification.
     fields : dict, optional
         Dictionary of existing scalar fields (e.g. from load_point_cloud).
 
     Returns
     -------
-    np.ndarray or None
-        Integer classification labels for each point, or None if already classified.
+    np.ndarray
+        Integer classification labels for each point.
         For TreeFiltering: 1=ground/understory, 2=overstory vegetation.
         For UrbanFiltering: 1-7 class labels.
         For WoodCls: stem vs branch classification.
     """
-    if check_classified and _check_existing_classification(fields, "tree_filtering"):
-        return None
+    if check_classified:
+        _check_existing_classification(fields, "tree_filtering")
 
     from modules.filter.componentFilter import filterPoints
 
@@ -166,19 +173,18 @@ def tree_location(points, model_name, use_cuda=True, if_stem=False,
     progress_callback : callable, optional
         Called with progress percentage (0-100).
     check_classified : bool
-        If True, check for existing classification fields and warn/stop if found.
+        If True, raise AlreadyClassifiedError for existing classification.
     fields : dict, optional
         Dictionary of existing scalar fields (e.g. from load_point_cloud).
 
     Returns
     -------
-    np.ndarray or None
+    np.ndarray
         If if_stem=True: (M, 3) array of stem base XYZ locations.
         If if_stem=False: (N, 5) array of [x, y, z, confidence, radius] per point.
-        None if already classified.
     """
-    if check_classified and _check_existing_classification(fields, "tree_location"):
-        return None
+    if check_classified:
+        _check_existing_classification(fields, "tree_location")
 
     from modules.treeisonet.treeLoc import treeLoc
 
@@ -252,17 +258,17 @@ def tree_offset(points, tree_locations, model_name, use_cuda=True,
     use_cuda : bool
         Use GPU acceleration.
     check_classified : bool
-        If True, check for existing classification fields and warn/stop if found.
+        If True, raise AlreadyClassifiedError for existing classification.
     fields : dict, optional
         Dictionary of existing scalar fields (e.g. from load_point_cloud).
 
     Returns
     -------
-    np.ndarray or None
-        Integer tree ID labels for each point (starting from 1), or None if already classified.
+    np.ndarray
+        Integer tree ID labels for each point (starting from 1).
     """
-    if check_classified and _check_existing_classification(fields, "tree_offset"):
-        return None
+    if check_classified:
+        _check_existing_classification(fields, "tree_offset")
 
     from modules.treeisonet.treeOff import treeOff
 
@@ -295,17 +301,17 @@ def stem_clustering(points, stem_cls, base_locations, min_res=0.06,
     base_locations : np.ndarray
         (M, 3) array of tree base XYZ coordinates.
     check_classified : bool
-        If True, check for existing classification fields and warn/stop if found.
+        If True, raise AlreadyClassifiedError for existing classification.
     fields : dict, optional
         Dictionary of existing scalar fields (e.g. from load_point_cloud).
 
     Returns
     -------
-    np.ndarray or None
-        Integer tree ID labels for each point, or None if already classified.
+    np.ndarray
+        Integer tree ID labels for each point.
     """
-    if check_classified and _check_existing_classification(fields, "stem_clustering"):
-        return None
+    if check_classified:
+        _check_existing_classification(fields, "stem_clustering")
 
     from modules.treeisonet.stemCluster import shortestpath3D
 
@@ -333,19 +339,19 @@ def crown_clustering(points, treeoff, min_res=0.15, K=5, reg_strength=1.0,
     K : int
         Number of nearest neighbors for graph construction.
     reg_strength : float
-        Regularization strength for cut pursuit (or DBSCAN eps scaling).
+        Regularization strength for cut pursuit.
     check_classified : bool
-        If True, check for existing classification fields and warn/stop if found.
+        If True, raise AlreadyClassifiedError for existing classification.
     fields : dict, optional
         Dictionary of existing scalar fields (e.g. from load_point_cloud).
 
     Returns
     -------
-    np.ndarray or None
-        Integer tree ID labels for each point, or None if already classified.
+    np.ndarray
+        Integer tree ID labels for each point.
     """
-    if check_classified and _check_existing_classification(fields, "crown_clustering"):
-        return None
+    if check_classified:
+        _check_existing_classification(fields, "crown_clustering")
 
     from modules.treeisonet.crownCluster import init_cutpursuit, shortestpath3D
 
@@ -376,17 +382,17 @@ def crown_offset(points, stem_id, model_name, use_cuda=True,
     model_name : str
         CrownOff model name.
     check_classified : bool
-        If True, check for existing classification fields and warn/stop if found.
+        If True, raise AlreadyClassifiedError for existing classification.
     fields : dict, optional
         Dictionary of existing scalar fields (e.g. from load_point_cloud).
 
     Returns
     -------
-    np.ndarray or None
-        Refined integer tree ID labels for each point, or None if already classified.
+    np.ndarray
+        Refined integer tree ID labels for each point.
     """
-    if check_classified and _check_existing_classification(fields, "crown_offset"):
-        return None
+    if check_classified:
+        _check_existing_classification(fields, "crown_offset")
 
     from modules.treeisonet.crownOff import crownOff
 
@@ -556,10 +562,10 @@ def tree_statistics(points, tree_ids, pcd_min=None, treefilter=None,
         (N,) array of integer tree ID labels.
     pcd_min : np.ndarray, optional
         (3,) array of point cloud minimum coordinates for coordinate restoration.
-    treefilter : np.ndarray, optional
-        (N,) array of ground/vegetation classification (<=1 = ground).
+    treefilter : np.ndarray
+        Required (N,) TreeFiltering labels (<=1 = ground, >1 = vegetation).
     output_path : str, optional
-        Path to save statistics CSV file.
+        Path to save space-delimited statistics.
     dtm_resolution : float
         Resolution for DTM generation.
 

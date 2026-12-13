@@ -327,7 +327,7 @@ These are identical to `tree_filtering()` but exist for readability:
 | `use_cuda` | bool | `True` | Use GPU. Set `False` if no CUDA-enabled GPU |
 | `progress_callback` | callable | `None` | Called with int 0-100. Auto-creates tqdm bar if None |
 | `auto_download` | bool | `True` | Download model weights if not cached locally |
-| `check_classified` | bool | `True` | Warn and return None if points already have classification fields |
+| `check_classified` | bool | `True` | Raise `AlreadyClassifiedError` for existing classifications. LAS classes 0 and 1 alone are unclassified. |
 | `fields` | dict | `None` | Existing scalar fields from `load_point_cloud()["fields"]` (used by check_classified) |
 
 ### tree_filtering() specific
@@ -430,8 +430,8 @@ These are identical to `tree_filtering()` but exist for readability:
 |-----------|------|---------|-------------|
 | `tree_ids` | np.ndarray | required | (N,) integer tree ID labels |
 | `pcd_min` | np.ndarray | `None` | (3,) original coordinate minimum for restoring absolute positions |
-| `treefilter` | np.ndarray | `None` | (N,) ground classification (<=1 = ground) for height normalization |
-| `output_path` | str | `None` | Save results as CSV |
+| `treefilter` | np.ndarray | required | (N,) TreeFiltering labels with ground points (<=1 = ground) for height normalization |
+| `output_path` | str | `None` | Save results as a space-delimited table |
 | `dtm_resolution` | float | `1.0` | Resolution for internal DTM generation |
 
 ---

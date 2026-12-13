@@ -318,11 +318,13 @@ class TestModelManagement:
         with pytest.raises(FileNotFoundError):
             get_config_path("nonexistent_model_name")
 
-    def test_model_dir_creation(self):
+    def test_model_dir_creation(self, monkeypatch, tmp_path):
+        from pathlib import Path
+
         from treeaibox_models import get_model_dir
 
-        model_dir = get_model_dir()
-        assert os.path.isdir(model_dir)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        assert get_model_dir().is_dir()
 
 
 # ===========================================================================
@@ -373,43 +375,6 @@ class TestAPISurface:
             plot_classification,
             plot_dtm,
         )
-
-
-# ===========================================================================
-# DBSCAN fallback tests
-# ===========================================================================
-
-class TestDBSCANFallback:
-    def test_fallback_segmentation(self):
-        from modules.treeisonet.crownCluster import _fallback_dbscan_segmentation
-
-        np.random.seed(42)
-        # Two distinct clusters
-        cluster1 = np.random.rand(100, 3) * 0.5
-        cluster2 = np.random.rand(100, 3) * 0.5 + 3.0
-        points = np.vstack([cluster1, cluster2])
-
-        labels, n_labels = _fallback_dbscan_segmentation(
-            points, min_res=0.1, eps=0.5, min_samples=5
-        )
-
-        assert len(labels) == 200
-        assert n_labels >= 2
-        # Points in cluster1 should have same label
-        assert len(np.unique(labels[:100])) <= 3  # Allow some noise splitting
-        # Points in different clusters should differ
-        assert not np.all(labels[:100] == labels[100])
-
-    def test_init_cutpursuit_uses_fallback(self):
-        from modules.treeisonet.crownCluster import init_cutpursuit, HAS_CUT_PURSUIT
-
-        np.random.seed(42)
-        points = np.random.rand(100, 3) * 2
-
-        # Should work regardless of cut_pursuit availability
-        labels, n_labels = init_cutpursuit(points, min_res=0.2, K=5, reg_strength=1.0)
-        assert len(labels) == 100
-        assert n_labels >= 1
 
 
 # ===========================================================================

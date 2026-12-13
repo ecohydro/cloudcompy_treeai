@@ -293,6 +293,8 @@ def updatePointwiseClusterDistance(rows0,cols0,distances0,seg_id_pairs_set,segs_
     graph = csr_matrix((weights, (rows, cols)), shape=(n_centroids, n_centroids))
     return graph
 def branchSegmentation(branch_pts,K=5, reg_strength=1.0,resolution=0.0):
+    if not HAS_CUT_PURSUIT:
+        raise ImportError("QSM stem and branch segmentation requires cut_pursuit_py.")
 
     if resolution>0:
         xyz_min = np.min(branch_pts[:, :3], axis=0)
@@ -332,27 +334,15 @@ def branchSegmentation(branch_pts,K=5, reg_strength=1.0,resolution=0.0):
     # Edge weights
     edge_weights = np.ones_like(eu, dtype=np.float32)*reg_strength
 
-    # Perform cut pursuit or DBSCAN fallback
-    if HAS_CUT_PURSUIT:
-        labels = cut_pursuit_py.perform_cut_pursuit(
-            reg_strength=reg_strength,  # Regularization strength
-            D=3,  # Dimension of points
-            pc_vec=pts_dec.astype(np.float32),  # Point cloud
-            edge_weights=edge_weights,
-            Eu=eu.astype(np.uint32),
-            Ev=ev.astype(np.uint32),
-            verbose=True
-        )
-    else:
-        from sklearn.cluster import DBSCAN
-        print("Warning: cut_pursuit_py not installed. Using DBSCAN fallback for branch segmentation.")
-        eps = np.median(np.linalg.norm(pts_dec[nn_idx[:, 1]] - pts_dec, axis=1)) * 2.0
-        clustering = DBSCAN(eps=eps, min_samples=3, n_jobs=-1).fit(pts_dec)
-        labels = clustering.labels_
-        noise_mask = labels == -1
-        if np.any(noise_mask):
-            max_label = labels.max() + 1
-            labels[noise_mask] = np.arange(max_label, max_label + noise_mask.sum())
+    labels = cut_pursuit_py.perform_cut_pursuit(
+        reg_strength=reg_strength,  # Regularization strength
+        D=3,  # Dimension of points
+        pc_vec=pts_dec.astype(np.float32),  # Point cloud
+        edge_weights=edge_weights,
+        Eu=eu.astype(np.uint32),
+        Ev=ev.astype(np.uint32),
+        verbose=True
+    )
     if resolution>0:
         return labels[block_inverse_idx],len(np.unique(labels))
     else:
@@ -490,33 +480,31 @@ def cleanTree(tree,segs_centroids_counts,segs_labels,min_pts=5):
     tree=[tree[idx] for idx in keep_idx]
     return tree,segs_labels
 
-def calculateRadius(pts,tree,segs_centroids,min_r=0.04):# this needs to be improved
+def calculateRadius(pts,tree,segs_centroids):
+    if not HAS_CIRCLE_FIT:
+        raise ImportError("QSM radius fitting requires circle-fit.")
     _, segs_centroids_group = npi.group_by(pts[:, -1].astype(np.int32), np.arange(len(pts[:, -1])))
     tree_centroid_radius=[]
     for path in tree:
+        if len(path) < 2:
+            raise ValueError(f"QSM cannot measure radii for a path with fewer than two nodes: {path}.")
         path_centroid_radius=[]
         segs_centroid_vec=segs_centroids[path[1:]]-segs_centroids[path[:-1]]
         segs_centroid_dir=segs_centroid_vec/np.linalg.norm(segs_centroid_vec, axis=-1)[:, np.newaxis]
-        for i,node in enumerate(path[1:]):
-            if len(segs_centroids_group[node]) > 4:
-                #project to the horizontal plane and circle fitting
-                segs_vec = pts[segs_centroids_group[node],:3]-segs_centroids[node,:3]
-                segs_prj = np.dot(segs_vec, segs_centroid_dir[i,:3])
-                segs_prj_2d=pts[segs_centroids_group[node],:2] - np.outer(segs_prj, segs_centroid_dir[i,:3])[:, :2]
-                r0=np.median(np.sqrt(np.sum(np.power(segs_prj_2d-np.mean(segs_prj_2d,0),2),axis=1)))
-                if HAS_CIRCLE_FIT:
-                    xc, yc, r, sigma = riemannSWFLa(segs_prj_2d)
-                else:
-                    # Fallback: use median radius as estimate
-                    r = r0
-                    sigma = 0.0
-                if sigma/r>0.3:#only fit circles when the branches or stems are large enough
-                    path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],r0]))
-                else:
-                    # path_centroid_radius.append(np.array([xc,yc,segs_centroids[node,2],np.minimum(r,r0*1.2)]))
-                    path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],np.minimum(r,r0*1.2)]))
-            else:
-                path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],min_r]))
+
+        for i, node in enumerate(path[1:]):
+            if len(segs_centroids_group[node]) <= 4:
+                raise ValueError(f"QSM cannot measure radius at node {node}: at least five points are required.")
+
+            # Project to the horizontal plane before fitting the circle.
+            segs_vec = pts[segs_centroids_group[node], :3] - segs_centroids[node, :3]
+            segs_prj = np.dot(segs_vec, segs_centroid_dir[i, :3])
+            segs_prj_2d = pts[segs_centroids_group[node], :2] - np.outer(segs_prj, segs_centroid_dir[i, :3])[:, :2]
+            r0 = np.median(np.linalg.norm(segs_prj_2d - np.mean(segs_prj_2d, axis=0), axis=1))
+            _, _, r, sigma = riemannSWFLa(segs_prj_2d)
+            if not np.isfinite(r) or not np.isfinite(sigma) or r <= 0 or sigma / r > 0.3:
+                raise ValueError(f"QSM cannot measure radius at node {node}: circle fit is unreliable.")
+            path_centroid_radius.append(np.array([*segs_centroids[node, :3], min(r, r0 * 1.2)]))
 
         if len(path_centroid_radius)>3:
             # Apply moving median filter to the radii

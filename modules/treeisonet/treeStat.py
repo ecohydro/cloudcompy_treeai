@@ -1,8 +1,7 @@
 import numpy as np
 import numpy_indexed as npi
 import os
-from scipy.spatial import cKDTree
-from scipy.spatial import ConvexHull
+from scipy.spatial import ConvexHull, QhullError, cKDTree
 import numpy_groupies as npg
 from scipy.interpolate import griddata
 
@@ -40,7 +39,8 @@ def createDtm(columns,grd_class=None, dtm_resolution=np.array([1.0, 1.0])):#grd_
     mask = np.isnan(dtm)
     coords = np.argwhere(~mask)
     values = dtm[~mask]
-    dtm[mask] = griddata(coords, values, np.argwhere(mask), method='cubic', fill_value=np.nan)
+    if mask.any() and values.size:
+        dtm[mask] = griddata(coords, values, np.argwhere(mask), method='cubic', fill_value=np.nan)
 
     # Create scattered points for CHM
     i, j = np.indices(dtm_shape)
@@ -56,26 +56,33 @@ def createDtm(columns,grd_class=None, dtm_resolution=np.array([1.0, 1.0])):#grd_
 
 
 def treeStat(pcd,treeitc,pcd_min=None,treefilter=None,outpath=None,dtm_resolution=1.0,progress_callback=lambda x: None):
+    if treefilter is None:
+        raise ValueError("Tree statistics require treefilter labels with classified ground points.")
+    treefilter = np.asarray(treefilter)
+    if treefilter.shape != (len(pcd),) or not np.isfinite(treefilter).all():
+        raise ValueError("treefilter must provide one finite classification label per point.")
+    if not np.any(treefilter <= 1):
+        raise ValueError("treefilter contains no ground points (labels <= 1).")
+    if np.shape(treeitc) != (len(pcd),) or not np.isfinite(treeitc).all():
+        raise ValueError("tree_ids must provide one finite tree ID per point.")
+
     progress_callback(0)
-
-    columns = pcd.copy()#otherwise will be problems
-    columns_itc=treeitc.copy()#otherwise will be problems
-
-    # pcd_min=np.min(pcd[:,:3],axis=0)
-    # columns[:, :3]=columns[:,:3]-pcd_min
-    # print(pcd_min)
+    columns = pcd.copy()
     if pcd_min is None:
-        pcd_min=np.min(pcd[:,:3],axis=0)
-        columns[:, :3] = columns[:, :3] - pcd_min
+        pcd_min = np.min(pcd[:, :3], axis=0)
+        columns[:, :3] -= pcd_min
 
+    resolution = np.array([dtm_resolution, dtm_resolution])
+    try:
+        dtm = createDtm(columns, treefilter, resolution)
+    except QhullError as exc:
+        raise ValueError("Ground points do not support DTM interpolation at this resolution.") from exc
+    if not len(dtm):
+        raise ValueError("No classified ground points fell in the DTM grid at this resolution.")
 
-    if treefilter is not None:
-        dtm = createDtm(columns, treefilter,np.array([dtm_resolution,dtm_resolution]))
-        abg_ind=treefilter>1
-        columns=columns[abg_ind,:]
-        columns_itc=treeitc[abg_ind]
-    else:
-        dtm = createDtm(columns)
+    above_ground = treefilter > 1
+    columns = columns[above_ground]
+    columns_itc = np.asarray(treeitc)[above_ground]
 
     progress_callback(15)
 
@@ -86,21 +93,28 @@ def treeStat(pcd,treeitc,pcd_min=None,treefilter=None,outpath=None,dtm_resolutio
     columns=np.concatenate([columns,dtm_z[:,np.newaxis]],-1)
     itc_unq, itc_idx_groups = npi.group_by(columns_itc, np.arange(len(columns_itc)))
     itc_stats=np.zeros([len(itc_unq),6])#itc_id,x,y,z,height,crown_area
-    for i,itc_idx in enumerate(itc_idx_groups):
+    for i, (tree_id, itc_idx) in enumerate(zip(itc_unq, itc_idx_groups)):
         itc_pts = columns[itc_idx, :]
-        itc_stats[i,0]=itc_unq[i]
+        itc_stats[i,0]=tree_id
         itc_stats[i,1:3] = np.mean(itc_pts[:,:2],axis=0)+pcd_min[:2]
         itc_stats[i,3] = np.max(itc_pts[:,2])+pcd_min[2]
 
         itc_stats[i,4]=np.max(itc_pts[:,2])-(np.min(itc_pts[:,2])+np.min(itc_pts[:,-1]))*0.5
-        if itc_pts.shape[0]>6:
-            itc_stats[i,5]=ConvexHull(itc_pts[:,:2]).volume
+        if len(itc_pts) <= 6:
+            raise ValueError(f"Tree {tree_id:g} needs at least seven points for crown area.")
+        try:
+            itc_stats[i, 5] = ConvexHull(itc_pts[:, :2]).volume
+        except QhullError as exc:
+            raise ValueError(f"Tree {tree_id:g} points do not enclose a crown area.") from exc
 
         progress_value = int(85 * i / len(itc_unq)) + 15
         progress_callback(progress_value)
 
     if outpath is not None:
         np.savetxt(outpath,itc_stats,delimiter=" ",fmt="%d %.3f %.3f %.3f %.3f %.3f",header="itc_id x y z height crown_area",comments="")
+
+    progress_callback(100)
+    return itc_stats
 
 if __name__ == '__main__':
     import laspy
