@@ -269,7 +269,7 @@ init_segs = init_segmentation(pts_with_cls, K_stem=5, K_branch=10)
 
 # Step 3: Build QSM skeleton
 pts_full = np.column_stack([points, wood_labels, init_segs])
-tree, centroids, seg_labels, radii = apply_qsm(pts_full, output_dir="qsm_output/")
+tree, centroids, seg_labels, radii, radius_methods = apply_qsm(pts_full, output_dir="qsm_output/")
 # Outputs: tree_structure.xml and tree_mesh.obj
 ```
 
@@ -295,7 +295,7 @@ tree, centroids, seg_labels, radii = apply_qsm(pts_full, output_dir="qsm_output/
 | `crown_clustering()` | Graph-based crown segmentation | points + tree offset labels | (N,) tree IDs |
 | `clean_small_clusters()` | Remove small noise clusters | (N,3) points | (N,) cluster labels (0=removed) |
 | `init_segmentation()` | Segment stem/branches for QSM | (N,4) [x,y,z,stemcls] | (N,) segment labels |
-| `apply_qsm()` | Build tree skeleton model | (N,5) [x,y,z,stemcls,segs] | skeleton, centroids, labels, radii |
+| `apply_qsm()` | Build tree skeleton model | (N,5) [x,y,z,stemcls,segs] | skeleton, centroids, labels, radii, radius methods |
 
 ### Utility Functions
 

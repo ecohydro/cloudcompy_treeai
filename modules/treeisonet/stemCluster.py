@@ -99,8 +99,7 @@ def shortestpath3D(points,stemcls,base_loc,min_res=0.06, max_isolated_distance =
     else:
         stem_idx = np.where(stemcls>1)[0]
         if len(stem_idx) == 0:
-            print("There are no stem points")
-            return
+            raise ValueError("Stem clustering requires stem points (stem_cls > 1).")
         pcd = points[stem_idx]
 
 

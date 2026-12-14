@@ -480,17 +480,21 @@ def apply_qsm(points, k_neighbors=6, max_graph_distance=40,
     Returns
     -------
     tuple
-        (tree, segs_centroids, segs_labels, tree_centroid_radius)
+        (tree, segs_centroids, segs_labels, tree_centroid_radius, radius_methods)
         - tree: list of branch paths (node index lists)
         - segs_centroids: (M, 3) array of segment centroids
         - segs_labels: (N,) integer branch labels
         - tree_centroid_radius: list of branch node arrays [x,y,z,radius]
+        - radius_methods: lists aligned with the branch paths, with flags
+          "fit" (circle), "median" (distance estimate), or "placeholder" (minimum
+          radius). Flags describe estimates before smoothing. The first node
+          of each path inherits the next node's radius and method.
     """
     from modules.qsm.applyQSM import applyQSM as _applyQSM
     from modules.qsm.applyQSM import saveTreeToXML, saveTreeToObj
 
     cb = _make_progress_callback(progress_callback)
-    tree, segs_centroids, segs_labels, tree_centroid_radius = _applyQSM(
+    tree, segs_centroids, segs_labels, tree_centroid_radius, radius_methods = _applyQSM(
         points, k_neighbors=k_neighbors,
         max_graph_distance=max_graph_distance,
         max_connectivity_search_distance=max_connectivity_search_distance,
@@ -506,7 +510,7 @@ def apply_qsm(points, k_neighbors=6, max_graph_distance=40,
         saveTreeToObj(tree_centroid_radius, obj_path)
         print(f"QSM outputs saved to: {output_dir}")
 
-    return tree, segs_centroids, segs_labels, tree_centroid_radius
+    return tree, segs_centroids, segs_labels, tree_centroid_radius, radius_methods
 
 
 # ---------------------------------------------------------------------------
@@ -559,7 +563,7 @@ def tree_statistics(points, tree_ids, pcd_min=None, treefilter=None,
     points : np.ndarray
         (N, 3) array of XYZ coordinates.
     tree_ids : np.ndarray
-        (N,) array of integer tree ID labels.
+        (N,) array of integer tree ID labels (0 = unassigned, excluded).
     pcd_min : np.ndarray, optional
         (3,) array of point cloud minimum coordinates for coordinate restoration.
     treefilter : np.ndarray
@@ -571,8 +575,11 @@ def tree_statistics(points, tree_ids, pcd_min=None, treefilter=None,
 
     Returns
     -------
-    np.ndarray
-        (M, 6) array: [tree_id, x, y, z, height, crown_area] per tree.
+    tuple
+        (stats, flagged_tree_ids). Stats is an (M, 6) array with columns
+        [tree_id, x, y, z, height, crown_area]. Trees whose crown area
+        could not be measured have NaN in that column and are listed in
+        flagged_tree_ids.
     """
     from modules.treeisonet.treeStat import treeStat
 

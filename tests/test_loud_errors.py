@@ -53,6 +53,37 @@ def test_unclassified_las_runs_and_classified_las_raises(
                progress_callback=lambda _: None) is expected
 
 
+def test_stem_clustering_requires_stem_points():
+    points = np.zeros((50, 3))
+    with pytest.raises(ValueError, match=r"stem_cls > 1"):
+        treeaibox.stem_clustering(points, np.ones(50), points[:1],
+                                 progress_callback=lambda _: None)
+
+
+def test_las_load_raises_if_classification_cannot_be_read(tmp_path, monkeypatch):
+    import laspy
+
+    path = tmp_path / "broken_field.las"
+    treeaibox.save_point_cloud(path, np.zeros((2, 3)))
+    get_dimension = laspy.LasData.__getitem__
+
+    def read_dimension(las, name):
+        if name == "classification":
+            raise ValueError("unreadable field")
+        return get_dimension(las, name)
+
+    monkeypatch.setattr(laspy.LasData, "__getitem__", read_dimension)
+    with pytest.raises(ValueError, match=r"Cannot read LAS dimension 'classification'.*broken_field.las"):
+        treeaibox.load_point_cloud(path)
+
+
+def test_las_save_raises_if_existing_classification_is_invalid(tmp_path):
+    path = tmp_path / "invalid_field.las"
+    with pytest.raises(OverflowError, match="greater than allowed"):
+        treeaibox.save_point_cloud(path, np.zeros((2, 3)), {"classification": [0, 100]})
+    assert not path.exists()
+
+
 def test_treefilter_labels_are_distinct_from_las_classification(las_cloud):
     fields = {**las_cloud["fields"], "treefilter": np.ones(2)}
     with pytest.raises(treeaibox.AlreadyClassifiedError, match="treefilter"):
@@ -101,27 +132,30 @@ def test_tree_statistics_returns_grounded_measurements_and_writes_table(plot_clo
     points, ids, labels = plot_cloud
     output = tmp_path / "stats.txt"
     progress = []
-    result = treeaibox.tree_statistics(
+    result, flagged_ids = treeaibox.tree_statistics(
         points, ids, treefilter=labels, output_path=output, progress_callback=progress.append,
     )
 
+    assert flagged_ids == []
     centroid = np.mean(points[ids == 4, :2], axis=0)
     np.testing.assert_allclose(result, [[4, *centroid, 12, 9, 1]])
     np.testing.assert_allclose(result, np.loadtxt(output, skiprows=1, ndmin=2), atol=0.0005)
     assert progress[-1] == 100
-    np.testing.assert_array_equal(
-        treeaibox.tree_statistics(points, ids, treefilter=labels.tolist(),
-                                  progress_callback=lambda _: None),
-        result,
+    from_list, flagged_ids = treeaibox.tree_statistics(
+        points, ids, treefilter=labels.tolist(), progress_callback=lambda _: None,
     )
+    np.testing.assert_array_equal(from_list, result)
+    assert flagged_ids == []
 
 
 def test_tree_statistics_ground_only_returns_empty_array(plot_cloud):
     points, ids, labels = plot_cloud
     ground = labels == 1
-    result = treeaibox.tree_statistics(points[ground], ids[ground], treefilter=labels[ground],
-                                       progress_callback=lambda _: None)
+    result, flagged_ids = treeaibox.tree_statistics(
+        points[ground], ids[ground], treefilter=labels[ground], progress_callback=lambda _: None,
+    )
     assert result.shape == (0, 6)
+    assert flagged_ids == []
 
 
 @pytest.mark.parametrize("labels,message", [
@@ -149,23 +183,30 @@ def test_tree_statistics_rejects_unsupported_ground_geometry(plot_cloud, tmp_pat
     assert not output.exists()
 
 
-def test_tree_statistics_rejects_unmeasurable_crown(plot_cloud, tmp_path):
+@pytest.mark.parametrize("collinear", [False, True], ids=["sparse", "collinear"])
+def test_tree_statistics_flags_unmeasurable_crown(plot_cloud, tmp_path, collinear):
     points, ids, labels = plot_cloud
-    output = tmp_path / "stats.txt"
-    with pytest.raises(ValueError, match="Tree 4 needs at least seven points for crown area"):
-        treeaibox.tree_statistics(points[:-1], ids[:-1], treefilter=labels[:-1], output_path=output,
-                                  progress_callback=lambda _: None)
-    assert not output.exists()
+    fragment = points[ids == 4].copy()
+    if collinear:
+        fragment[:, 0] = 0.5
+    else:
+        fragment = fragment[:-1]
 
-
-def test_tree_statistics_rejects_degenerate_crown(plot_cloud, tmp_path):
-    points, ids, labels = plot_cloud
-    points[ids == 4, 0] = 0.5
+    # One valid crown, one fragment, and one unassigned vegetation point.
+    points = np.vstack((points, fragment, [0.4, 0.4, 5.0]))
+    ids = np.concatenate((ids, np.full(len(fragment), 7), [0]))
+    labels = np.concatenate((labels, np.full(len(fragment) + 1, 2)))
     output = tmp_path / "stats.txt"
-    with pytest.raises(ValueError, match="Tree 4 points do not enclose a crown area"):
-        treeaibox.tree_statistics(points, ids, treefilter=labels, output_path=output,
-                                  progress_callback=lambda _: None)
-    assert not output.exists()
+    stats, flagged_ids = treeaibox.tree_statistics(
+        points, ids, treefilter=labels, output_path=output, progress_callback=lambda _: None,
+    )
+
+    np.testing.assert_array_equal(stats[:, 0], [4, 7])
+    assert flagged_ids == [7]
+    assert stats[0, 5] == pytest.approx(1)
+    assert np.isfinite(stats[1, :5]).all()
+    assert np.isnan(stats[1, 5])
+    np.testing.assert_allclose(stats, np.loadtxt(output, skiprows=1), atol=0.0005)
 
 
 def test_crown_clustering_requires_cut_pursuit(monkeypatch):
@@ -200,13 +241,14 @@ def test_qsm_radius_requires_circle_fit(monkeypatch, stem_segment):
         applyQSM.calculateRadius(*stem_segment)
 
 
-def test_qsm_radius_rejects_sparse_node(monkeypatch, stem_segment):
+def test_qsm_radius_flags_sparse_node(monkeypatch, stem_segment):
     from modules.qsm import applyQSM
 
     monkeypatch.setattr(applyQSM, "HAS_CIRCLE_FIT", True)
     points, tree, centroids = stem_segment
-    with pytest.raises(ValueError, match="node 1: at least five points are required"):
-        applyQSM.calculateRadius(points[:5], tree, centroids)
+    radii, methods = applyQSM.calculateRadius(points[:5], tree, centroids)
+    np.testing.assert_allclose(radii, [[[0, 0, 0, 0.04], [0, 0, 1, 0.04]]])
+    assert methods == [["placeholder", "placeholder"]]
 
 
 def test_qsm_radius_rejects_single_node_path(monkeypatch, stem_segment):
@@ -218,18 +260,67 @@ def test_qsm_radius_rejects_single_node_path(monkeypatch, stem_segment):
         applyQSM.calculateRadius(points, [[0]], centroids)
 
 
-def test_qsm_radius_rejects_unreliable_fit(monkeypatch, stem_segment):
+def test_qsm_radius_uses_median_for_unreliable_fit(monkeypatch, stem_segment):
     from modules.qsm import applyQSM
 
     monkeypatch.setattr(applyQSM, "HAS_CIRCLE_FIT", True)
-    monkeypatch.setattr(applyQSM, "riemannSWFLa", lambda _: (0, 0, 1, 0.5), raising=False)
-    with pytest.raises(ValueError, match="node 1: circle fit is unreliable"):
-        applyQSM.calculateRadius(*stem_segment)
+    monkeypatch.setattr(applyQSM, "riemannSWFLa", lambda _: (0, 0, 0.5, 0.25), raising=False)
+    radii, methods = applyQSM.calculateRadius(*stem_segment)
+    np.testing.assert_allclose(radii, [[[0, 0, 0, 1], [0, 0, 1, 1]]])
+    assert methods == [["median", "median"]]
 
 
 def test_qsm_radius_returns_fitted_value(stem_segment):
     pytest.importorskip("circle_fit", reason="Optional QSM circle-fit dependency is unavailable")
     from modules.qsm import applyQSM
 
-    radii = applyQSM.calculateRadius(*stem_segment)
+    radii, methods = applyQSM.calculateRadius(*stem_segment)
     np.testing.assert_allclose(radii, [[[0, 0, 0, 1], [0, 0, 1, 1]]])
+    assert methods == [["fit", "fit"]]
+
+
+def test_apply_qsm_writes_outputs_for_sparse_one_sided_branch(tmp_path):
+    pytest.importorskip("circle_fit", reason="Optional QSM circle-fit dependency is unavailable")
+    rng = np.random.default_rng(0)
+    angles = np.linspace(0, 2 * np.pi, 14, endpoint=False)
+    stem = [
+        np.column_stack((
+            0.047 * np.cos(angles),
+            0.047 * np.sin(angles),
+            0.022 * node + rng.normal(0, 0.001, angles.size),
+            np.ones(angles.size),
+            np.full(angles.size, node),
+        ))
+        for node in range(14)
+    ]
+
+    # Partial cross-sections with variable return density and an isolated fragment.
+    branch = []
+    for i, (x, count) in enumerate(((0.068, 12), (0.100, 4), (0.132, 15), (0.6, 7))):
+        angles = np.linspace(-1.2, 1.2, count)
+        distance = rng.uniform(0.001, 0.025, count)
+        branch.append(np.column_stack((
+            x + rng.normal(0, 0.003, count),
+            distance * np.sin(angles),
+            0.129 + 0.03 * i + distance * np.cos(angles),
+            np.zeros(count),
+            np.full(count, 14 + i),
+        )))
+
+    tree, _, _, radii, methods = treeaibox.apply_qsm(
+        np.vstack(stem + branch), k_neighbors=12, max_connectivity_search_distance=0.052,
+        output_dir=tmp_path, progress_callback=lambda _: None,
+    )
+
+    assert (tmp_path / "tree_structure.xml").stat().st_size > 0
+    assert (tmp_path / "tree_mesh.obj").stat().st_size > 0
+    assert {method for path in methods for method in path} == {"fit", "median", "placeholder"}
+    for path, path_radii, path_methods in zip(tree, radii, methods, strict=True):
+        assert len(path) == len(path_radii) == len(path_methods)
+        for node, radius, method in zip(path, np.asarray(path_radii)[:, 3], path_methods):
+            assert np.isfinite(radius) and radius > 0
+            if node == 15:
+                assert method == "placeholder"
+                assert radius == pytest.approx(0.04)
+            if node == 16:
+                assert method == "median"

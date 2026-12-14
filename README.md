@@ -55,7 +55,9 @@ Core dependencies (installed automatically):
 Optional:
 - `matplotlib` — for visualization (`pip install -e ".[viz]"`)
 - `circle-fit` — required for QSM radius fitting (`pip install -e ".[qsm]"`)
-- `cut_pursuit_py` — required for crown clustering and QSM stem/branch segmentation
+- `cut_pursuit_py` — optional for the library and required by `crown_clustering()` and
+  `init_segmentation()`. It is unavailable on PyPI. These two functions raise `ImportError`
+  naming the missing module when it is unavailable.
 - CloudComPy — for CloudCompare integration (install via conda)
 
 ### CloudCompare Plugin (Windows)
@@ -109,15 +111,30 @@ save_point_cloud("output.laz", points, fields={"treefilter": labels, "tree_id": 
 | `clean_small_clusters()` | Remove small isolated point clusters |
 
 When you pass existing scalar fields to classification, detection, or segmentation, the default
-guard raises `AlreadyClassifiedError` for classified points. The standard LAS `classification` field
-can contain classes 0 and 1 on unclassified points. Other recognized classification fields, such
-as `treefilter` and `tree_id`, trigger the guard. Use `check_classified=False` to deliberately
-reprocess classified points or to run the next stage with prior classifications.
+guard raises `AlreadyClassifiedError` for classified points. LAS classes 0 and 1 pass the guard.
+Vendor ground labels such as LAS class 2 and prior-stage fields such as `treefilter` and `tree_id`
+also trigger it. Use `check_classified=False` to deliberately process such data or continue a
+pipeline with prior classifications.
 
 `tree_statistics()` requires explicit TreeFiltering labels with ground points (`treefilter`
-values <= 1). It returns a six-column NumPy array and can also save the results as a space-delimited
-table. A tree with fewer than seven points or a degenerate crown footprint raises an error.
-QSM radius fitting also raises when a segment has too few points or the circle fit is unreliable.
+values <= 1). It returns `(stats, flagged_tree_ids)` and can save the six-column table.
+Unassigned vegetation (tree ID 0) is excluded. A crown with fewer than seven points or a
+degenerate footprint retains its row with `NaN` crown area and its ID in `flagged_tree_ids`.
+
+`apply_qsm()` returns `(tree, centroids, labels, radii, radius_methods)` and can write the XML
+and OBJ products. `radius_methods` aligns with the branch paths in `tree`. Each path position
+reports `fit` for a circle fit, `median` for the median-distance estimate used when a fit is
+unreliable, or `placeholder` for the 0.04 m radius used when a segment is too sparse or has
+no usable projected distances. Methods describe the estimates before smoothing. Each path's
+first node inherits its radius and method from the next one.
+
+### F2 research spec departures
+
+The Python API uses built-in `ImportError` for missing dependencies and exposes item-level
+flags directly in the results. The F2 research spec's `DependencyMissing`, `allow_fallback`,
+and `run_info` are omitted. Under [UAV decision #18](https://github.com/ecohydro/uav/issues/18),
+a future CLI should record flagged estimates and unmeasurable crowns in the written product's
+provenance and exit 3 when placeholders or fallback estimates were used.
 
 ### I/O Functions
 

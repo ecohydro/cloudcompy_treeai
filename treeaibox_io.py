@@ -48,9 +48,9 @@ def _load_las(path):
     for dim in las.point_format.dimension_names:
         if dim not in standard_dims:
             try:
-                fields[dim] = np.array(getattr(las, dim))
-            except Exception:
-                pass
+                fields[dim] = np.array(las[dim])
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f"Cannot read LAS dimension {dim!r} from {path}.") from exc
 
     return {"points": points, "fields": fields, "header": las.header}
 
@@ -144,15 +144,11 @@ def _save_las(path, points, fields, source_header):
         values = np.asarray(values)
         las_type = dtype_map.get(values.dtype, "float64")
 
-        try:
-            # Try setting existing dimension first
-            setattr(las, name, values)
-        except Exception:
-            # Add as extra dimension
+        if name not in las.point_format.dimension_names:
             las.add_extra_dim(
                 laspy.ExtraBytesParams(name=name, type=las_type, description=name)
             )
-            setattr(las, name, values)
+        las[name] = values
 
     las.write(str(path))
 
