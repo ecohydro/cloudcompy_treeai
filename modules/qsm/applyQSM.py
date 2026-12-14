@@ -272,7 +272,7 @@ def getPointwiseClusterDistance(pts,segs_centroids,segs_centroids_stem,max_conne
     weights=distances
 
     n_centroids=len(segs_centroids)
-    if_connected = np.array([(r,c) in seg_id_pairs_set for r,c in zip(rows,cols)])
+    if_connected = np.array([(r,c) in seg_id_pairs_set for r,c in zip(rows,cols)], dtype=bool)
     weights[if_connected]=weight_min_dist*weight_min_dist*distances[if_connected]*distances[if_connected] #To ensure the connection between serveral nodes won't skip the nearest node. In an obtuse triangle, the sum of two squared side lengths is larger than the third side
 
     weights[weights>occlusion_distance_cutoff]=np.inf
@@ -287,12 +287,14 @@ def updatePointwiseClusterDistance(rows0,cols0,distances0,seg_id_pairs_set,segs_
     cols=cols0[non_stem_ind]
     distances=distances0[non_stem_ind]
     weights=distances
-    if_connected = np.array([(r,c) in seg_id_pairs_set for r,c in zip(rows,cols)])
+    if_connected = np.array([(r,c) in seg_id_pairs_set for r,c in zip(rows,cols)], dtype=bool)
     weights[if_connected]=weight_min_dist*weight_min_dist*distances[if_connected]*distances[if_connected] #To ensure the connection between serveral nodes won't skip the nearest node. In an obtuse triangle, the sum of two squared side lengths is larger than the third side
     weights[weights>occlusion_distance_cutoff]=np.inf
     graph = csr_matrix((weights, (rows, cols)), shape=(n_centroids, n_centroids))
     return graph
 def branchSegmentation(branch_pts,K=5, reg_strength=1.0,resolution=0.0):
+    if not HAS_CUT_PURSUIT:
+        raise ImportError("QSM stem and branch segmentation requires cut_pursuit_py.")
 
     if resolution>0:
         xyz_min = np.min(branch_pts[:, :3], axis=0)
@@ -332,27 +334,15 @@ def branchSegmentation(branch_pts,K=5, reg_strength=1.0,resolution=0.0):
     # Edge weights
     edge_weights = np.ones_like(eu, dtype=np.float32)*reg_strength
 
-    # Perform cut pursuit or DBSCAN fallback
-    if HAS_CUT_PURSUIT:
-        labels = cut_pursuit_py.perform_cut_pursuit(
-            reg_strength=reg_strength,  # Regularization strength
-            D=3,  # Dimension of points
-            pc_vec=pts_dec.astype(np.float32),  # Point cloud
-            edge_weights=edge_weights,
-            Eu=eu.astype(np.uint32),
-            Ev=ev.astype(np.uint32),
-            verbose=True
-        )
-    else:
-        from sklearn.cluster import DBSCAN
-        print("Warning: cut_pursuit_py not installed. Using DBSCAN fallback for branch segmentation.")
-        eps = np.median(np.linalg.norm(pts_dec[nn_idx[:, 1]] - pts_dec, axis=1)) * 2.0
-        clustering = DBSCAN(eps=eps, min_samples=3, n_jobs=-1).fit(pts_dec)
-        labels = clustering.labels_
-        noise_mask = labels == -1
-        if np.any(noise_mask):
-            max_label = labels.max() + 1
-            labels[noise_mask] = np.arange(max_label, max_label + noise_mask.sum())
+    labels = cut_pursuit_py.perform_cut_pursuit(
+        reg_strength=reg_strength,  # Regularization strength
+        D=3,  # Dimension of points
+        pc_vec=pts_dec.astype(np.float32),  # Point cloud
+        edge_weights=edge_weights,
+        Eu=eu.astype(np.uint32),
+        Ev=ev.astype(np.uint32),
+        verbose=True
+    )
     if resolution>0:
         return labels[block_inverse_idx],len(np.unique(labels))
     else:
@@ -490,44 +480,72 @@ def cleanTree(tree,segs_centroids_counts,segs_labels,min_pts=5):
     tree=[tree[idx] for idx in keep_idx]
     return tree,segs_labels
 
-def calculateRadius(pts,tree,segs_centroids,min_r=0.04):# this needs to be improved
-    _, segs_centroids_group = npi.group_by(pts[:, -1].astype(np.int32), np.arange(len(pts[:, -1])))
-    tree_centroid_radius=[]
-    for path in tree:
-        path_centroid_radius=[]
-        segs_centroid_vec=segs_centroids[path[1:]]-segs_centroids[path[:-1]]
-        segs_centroid_dir=segs_centroid_vec/np.linalg.norm(segs_centroid_vec, axis=-1)[:, np.newaxis]
-        for i,node in enumerate(path[1:]):
-            if len(segs_centroids_group[node]) > 4:
-                #project to the horizontal plane and circle fitting
-                segs_vec = pts[segs_centroids_group[node],:3]-segs_centroids[node,:3]
-                segs_prj = np.dot(segs_vec, segs_centroid_dir[i,:3])
-                segs_prj_2d=pts[segs_centroids_group[node],:2] - np.outer(segs_prj, segs_centroid_dir[i,:3])[:, :2]
-                r0=np.median(np.sqrt(np.sum(np.power(segs_prj_2d-np.mean(segs_prj_2d,0),2),axis=1)))
-                if HAS_CIRCLE_FIT:
-                    xc, yc, r, sigma = riemannSWFLa(segs_prj_2d)
-                else:
-                    # Fallback: use median radius as estimate
-                    r = r0
-                    sigma = 0.0
-                if sigma/r>0.3:#only fit circles when the branches or stems are large enough
-                    path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],r0]))
-                else:
-                    # path_centroid_radius.append(np.array([xc,yc,segs_centroids[node,2],np.minimum(r,r0*1.2)]))
-                    path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],np.minimum(r,r0*1.2)]))
-            else:
-                path_centroid_radius.append(np.array([segs_centroids[node,0],segs_centroids[node,1],segs_centroids[node,2],min_r]))
+_METHOD_RANK = {"fit": 0, "median": 1, "placeholder": 2}
 
-        if len(path_centroid_radius)>3:
-            # Apply moving median filter to the radii
+
+def _smoothed_methods(radii, filtered_radii, methods):
+    """Return, for each node, the method of the raw radius the 3-point median chose.
+
+    On a tie between neighbours with equal radii, the less certain method wins.
+    """
+    smoothed = []
+    for i, value in enumerate(filtered_radii):
+        window = range(max(i - 1, 0), min(i + 2, len(radii)))
+        sources = [j for j in window if radii[j] == value] or list(window)
+        smoothed.append(max((methods[j] for j in sources), key=_METHOD_RANK.__getitem__))
+    return smoothed
+
+
+def calculateRadius(pts, tree, segs_centroids, min_r=0.04):
+    """Return branch radii and the estimation method at each path position."""
+    if not HAS_CIRCLE_FIT:
+        raise ImportError("QSM radius fitting requires circle-fit.")
+    _, segs_centroids_group = npi.group_by(pts[:, -1].astype(np.int32), np.arange(len(pts)))
+    tree_centroid_radius = []
+    radius_methods = []
+    for path in tree:
+        if len(path) < 2:
+            raise ValueError(f"QSM cannot measure radii for a path with fewer than two nodes: {path}.")
+        path_centroid_radius = []
+        path_methods = []
+        for previous, node in zip(path[:-1], path[1:]):
+            radius, method = min_r, "placeholder"
+            node_points = pts[segs_centroids_group[node], :3]
+            direction = segs_centroids[node, :3] - segs_centroids[previous, :3]
+            length = np.linalg.norm(direction)
+            if len(node_points) > 4 and length > 0:
+                direction /= length
+                # Project to the horizontal plane before fitting the circle.
+                offsets = node_points - segs_centroids[node, :3]
+                projected = node_points[:, :2] - np.outer(offsets @ direction, direction[:2])
+                r0 = np.median(np.linalg.norm(projected - projected.mean(axis=0), axis=1))
+                if np.isfinite(r0) and r0 > 0:
+                    radius, method = r0, "median"
+                    try:
+                        with np.errstate(divide="raise", invalid="raise", over="raise"):
+                            _, _, r, sigma = riemannSWFLa(projected)
+                    except (FloatingPointError, ValueError, np.linalg.LinAlgError):
+                        # Degenerate circle fits retain the measured median distance.
+                        r, sigma = np.nan, np.nan
+                    if np.isfinite(r) and np.isfinite(sigma) and r > 0 and sigma <= 0.3 * r:
+                        radius, method = min(r, r0 * 1.2), "fit"
+            path_centroid_radius.append(np.array([*segs_centroids[node, :3], radius]))
+            path_methods.append(method)
+
+        if len(path_centroid_radius) > 3:
+            # Preserve the upstream smoothing step, then flag each node with the
+            # method behind the value the median filter selected for it.
             radii = np.array([node[3] for node in path_centroid_radius])
             filtered_radii = medfilt(radii, kernel_size=3)
+            path_methods = _smoothed_methods(radii, filtered_radii, path_methods)
             for i, filtered_radius in enumerate(filtered_radii):
                 path_centroid_radius[i][3] = filtered_radius
 
-        path_centroid_radius.insert(0,np.array([segs_centroids[path[0],0],segs_centroids[path[0],1],segs_centroids[path[0],2],path_centroid_radius[0][-1]]))
+        path_centroid_radius.insert(0, np.array([*segs_centroids[path[0], :3], path_centroid_radius[0][3]]))
+        path_methods.insert(0, path_methods[0])
         tree_centroid_radius.append(path_centroid_radius)
-    return tree_centroid_radius
+        radius_methods.append(path_methods)
+    return tree_centroid_radius, radius_methods
 
 def applyQSM(pts,k_neighbors=6,max_graph_distance=40, max_connectivity_search_distance=0.03, occlusion_distance_cutoff=0.4,smooth_ma_k=3,progress_callback=lambda x: None,wd=None):#pts[x,y,z,stemcls[stem:1],init_segs]
     progress_callback(0)
@@ -562,11 +580,11 @@ def applyQSM(pts,k_neighbors=6,max_graph_distance=40, max_connectivity_search_di
 
     tree=refineBranchHead(tree,segs_centroids,max_distance=occlusion_distance_cutoff)
     tree,segs_labels=cleanTree(tree,segs_centroids_counts,segs_labels)
-    tree_centroid_radius=calculateRadius(pts,tree,segs_centroids)
+    tree_centroid_radius, radius_methods = calculateRadius(pts, tree, segs_centroids)
     segs_labels=segs_labels[segs_centroids_inverse_idx].astype(np.int32)
 
     progress_callback(80)
-    return tree, segs_centroids,segs_labels,tree_centroid_radius
+    return tree, segs_centroids, segs_labels, tree_centroid_radius, radius_methods
 
 if __name__ == '__main__':
     # path_to_las = r"F:\prj\CC2\comp\test_data\branch\P5T1_clean.las"
@@ -589,6 +607,6 @@ if __name__ == '__main__':
     # columns = np.transpose([las.x, las.y, las.z,las.stemcls,las.init_segs])
     # columns=columns[las.branchcls>1.0]
     # # columns[:,-2]=columns[:,-2]-np.min(columns[:,-2])
-    # tree, segs_centroids,segs_labels,tree_centroid_radius=applyQSM(columns)
+    # tree, segs_centroids, segs_labels, tree_centroid_radius, radius_methods = applyQSM(columns)
     # saveTreeToObj(tree_centroid_radius, "tmp.obj")
     # xml_output = saveTreeToXML(tree,tree_centroid_radius,"tmp.xml")
