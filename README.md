@@ -125,8 +125,9 @@ degenerate footprint retains its row with `NaN` crown area and its ID in `flagge
 and OBJ products. `radius_methods` aligns with the branch paths in `tree`. Each path position
 reports `fit` for a circle fit, `median` for the median-distance estimate used when a fit is
 unreliable, or `placeholder` for the 0.04 m radius used when a segment is too sparse or has
-no usable projected distances. Methods describe the estimates before smoothing. Each path's
-first node inherits its radius and method from the next one.
+no usable projected distances. Radii are then smoothed with a 3-point median, and each
+position reports the method behind the value it ends up with (the less certain one when
+neighbours tie). Each path's first node inherits its radius and method from the next one.
 
 ### F2 research spec departures
 

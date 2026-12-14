@@ -272,7 +272,7 @@ def getPointwiseClusterDistance(pts,segs_centroids,segs_centroids_stem,max_conne
     weights=distances
 
     n_centroids=len(segs_centroids)
-    if_connected = np.array([(r,c) in seg_id_pairs_set for r,c in zip(rows,cols)])
+    if_connected = np.array([(r,c) in seg_id_pairs_set for r,c in zip(rows,cols)], dtype=bool)
     weights[if_connected]=weight_min_dist*weight_min_dist*distances[if_connected]*distances[if_connected] #To ensure the connection between serveral nodes won't skip the nearest node. In an obtuse triangle, the sum of two squared side lengths is larger than the third side
 
     weights[weights>occlusion_distance_cutoff]=np.inf
@@ -287,7 +287,7 @@ def updatePointwiseClusterDistance(rows0,cols0,distances0,seg_id_pairs_set,segs_
     cols=cols0[non_stem_ind]
     distances=distances0[non_stem_ind]
     weights=distances
-    if_connected = np.array([(r,c) in seg_id_pairs_set for r,c in zip(rows,cols)])
+    if_connected = np.array([(r,c) in seg_id_pairs_set for r,c in zip(rows,cols)], dtype=bool)
     weights[if_connected]=weight_min_dist*weight_min_dist*distances[if_connected]*distances[if_connected] #To ensure the connection between serveral nodes won't skip the nearest node. In an obtuse triangle, the sum of two squared side lengths is larger than the third side
     weights[weights>occlusion_distance_cutoff]=np.inf
     graph = csr_matrix((weights, (rows, cols)), shape=(n_centroids, n_centroids))
@@ -480,6 +480,22 @@ def cleanTree(tree,segs_centroids_counts,segs_labels,min_pts=5):
     tree=[tree[idx] for idx in keep_idx]
     return tree,segs_labels
 
+_METHOD_RANK = {"fit": 0, "median": 1, "placeholder": 2}
+
+
+def _smoothed_methods(radii, filtered_radii, methods):
+    """Return, for each node, the method of the raw radius the 3-point median chose.
+
+    On a tie between neighbours with equal radii, the less certain method wins.
+    """
+    smoothed = []
+    for i, value in enumerate(filtered_radii):
+        window = range(max(i - 1, 0), min(i + 2, len(radii)))
+        sources = [j for j in window if radii[j] == value] or list(window)
+        smoothed.append(max((methods[j] for j in sources), key=_METHOD_RANK.__getitem__))
+    return smoothed
+
+
 def calculateRadius(pts, tree, segs_centroids, min_r=0.04):
     """Return branch radii and the estimation method at each path position."""
     if not HAS_CIRCLE_FIT:
@@ -517,9 +533,11 @@ def calculateRadius(pts, tree, segs_centroids, min_r=0.04):
             path_methods.append(method)
 
         if len(path_centroid_radius) > 3:
-            # Preserve the upstream smoothing step after recording the raw methods.
+            # Preserve the upstream smoothing step, then flag each node with the
+            # method behind the value the median filter selected for it.
             radii = np.array([node[3] for node in path_centroid_radius])
             filtered_radii = medfilt(radii, kernel_size=3)
+            path_methods = _smoothed_methods(radii, filtered_radii, path_methods)
             for i, filtered_radius in enumerate(filtered_radii):
                 path_centroid_radius[i][3] = filtered_radius
 

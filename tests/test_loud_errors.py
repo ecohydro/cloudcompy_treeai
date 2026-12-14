@@ -324,3 +324,32 @@ def test_apply_qsm_writes_outputs_for_sparse_one_sided_branch(tmp_path):
                 assert radius == pytest.approx(0.04)
             if node == 16:
                 assert method == "median"
+
+
+def test_qsm_flags_follow_smoothed_radius():
+    from scipy.signal import medfilt
+
+    from modules.qsm import applyQSM
+
+    # Node 1 is a placeholder; the zero-padded median filter copies its value to node 0.
+    radii = np.array([0.10, 0.04, 0.10, 0.10])
+    methods = ["fit", "placeholder", "fit", "fit"]
+    filtered = medfilt(radii, kernel_size=3)
+    np.testing.assert_allclose(filtered, [0.04, 0.10, 0.10, 0.10])
+    assert applyQSM._smoothed_methods(radii, filtered, methods) == [
+        "placeholder", "fit", "fit", "fit"]
+    # Equal values from different methods take the less certain one.
+    assert applyQSM._smoothed_methods(
+        np.array([0.1, 0.1, 0.1]), np.array([0.1, 0.1, 0.1]), ["fit", "median", "fit"]
+    ) == ["median", "median", "median"]
+
+
+def test_qsm_update_distance_handles_all_stem_connections():
+    from modules.qsm import applyQSM
+
+    rows = np.array([0, 1])
+    cols = np.array([1, 0])
+    distances = np.array([0.1, 0.1])
+    graph = applyQSM.updatePointwiseClusterDistance(
+        rows, cols, distances, {(0, 1)}, np.array([1, 1]))
+    assert graph.nnz == 0
